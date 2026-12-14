@@ -1,8 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { FuelType, PaymentMode } from '@prisma/client';
 import ExcelJS from 'exceljs';
-
-const prisma = new PrismaClient();
+import prisma from '../../utils/prisma';
 
 const parseDateRange = (startDate?: any, endDate?: any) => {
   let start: Date;
@@ -41,10 +40,68 @@ const parseDateRange = (startDate?: any, endDate?: any) => {
   return { start, end };
 };
 
+const parseFuelFilter = (raw: unknown): { matched: boolean; value?: FuelType; unmatched: boolean } => {
+  const trimmed = String(raw ?? '').trim().toLowerCase();
+  if (!trimmed || trimmed === 'all' || trimmed === 'all fuels') {
+    return { matched: false, unmatched: false };
+  }
+  if (trimmed === 'petrol') return { matched: true, value: FuelType.Petrol, unmatched: false };
+  if (trimmed === 'diesel') return { matched: true, value: FuelType.Diesel, unmatched: false };
+  if (trimmed === 'cng') return { matched: true, value: FuelType.CNG, unmatched: false };
+  return { matched: false, unmatched: true };
+};
+
+const parsePaymentFilter = (raw: unknown): { matched: boolean; value?: PaymentMode; unmatched: boolean } => {
+  const trimmed = String(raw ?? '').trim().toLowerCase();
+  if (!trimmed || trimmed === 'all' || trimmed === 'all payments') {
+    return { matched: false, unmatched: false };
+  }
+  if (trimmed === 'cash') return { matched: true, value: PaymentMode.Cash, unmatched: false };
+  if (trimmed === 'upi') return { matched: true, value: PaymentMode.UPI, unmatched: false };
+  if (
+    trimmed === 'card' ||
+    trimmed === 'credit' ||
+    trimmed === 'debit' ||
+    trimmed === 'credit_card' ||
+    trimmed === 'debit_card'
+  ) {
+    return { matched: true, value: PaymentMode.Card, unmatched: false };
+  }
+  return { matched: false, unmatched: true };
+};
+
+const buildTransactionWhere = (start: Date, end: Date, reqQuery: any) => {
+  const rawFuel = reqQuery?.fuelType ?? reqQuery?.fuel ?? reqQuery?.fuel_type;
+  const rawPayment =
+    reqQuery?.paymentType ??
+    reqQuery?.paymentMode ??
+    reqQuery?.payment_type ??
+    reqQuery?.payment_mode ??
+    reqQuery?.mode;
+
+  const fuelFilter = parseFuelFilter(rawFuel);
+  const paymentFilter = parsePaymentFilter(rawPayment);
+  const impossible = fuelFilter.unmatched || paymentFilter.unmatched;
+
+  const where: any = {
+    status: 'COMPLETED',
+    createdAt: { gte: start, lte: end },
+  };
+  if (fuelFilter.matched && fuelFilter.value) {
+    where.fuelType = fuelFilter.value;
+  }
+  if (paymentFilter.matched && paymentFilter.value) {
+    where.paymentMode = paymentFilter.value;
+  }
+
+  return { where, impossible };
+};
+
 export const getReportSummary = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { startDate, endDate } = req.query;
     const { start, end } = parseDateRange(startDate, endDate);
+    const { where: txWhere, impossible } = buildTransactionWhere(start, end, req.query);
 
     const [
       periodTxnsAgg,
@@ -59,25 +116,28 @@ export const getReportSummary = async (req: Request, res: Response, next: NextFu
       activeGroupsCount,
       allCustomersForGroups
     ] = await Promise.all([
-      prisma.transaction.aggregate({
-        where: {
-          status: 'COMPLETED',
-          createdAt: { gte: start, lte: end }
-        },
-        _count: { id: true },
-        _sum: {
-          amount: true,
-          litres: true,
-          discountAmount: true
-        }
-      }),
-      prisma.transaction.count({
-        where: {
-          status: 'COMPLETED',
-          createdAt: { gte: start, lte: end },
-          discountAmount: { gt: 0 }
-        }
-      }),
+      impossible
+        ? Promise.resolve({
+            _count: { id: 0 },
+            _sum: { amount: 0, litres: 0, discountAmount: 0 }
+          })
+        : prisma.transaction.aggregate({
+            where: txWhere,
+            _count: { id: true },
+            _sum: {
+              amount: true,
+              litres: true,
+              discountAmount: true
+            }
+          }),
+      impossible
+        ? Promise.resolve(0)
+        : prisma.transaction.count({
+            where: {
+              ...txWhere,
+              discountAmount: { gt: 0 }
+            }
+          }),
       prisma.customerProfile.count({
         where: {
           isDeleted: false,
@@ -178,16 +238,25 @@ export const getReportData = async (req: Request, res: Response, next: NextFunct
     const skip = (page - 1) * limit;
 
     const { start, end } = parseDateRange(startDate, endDate);
+    const { where: txWhere, impossible } = buildTransactionWhere(start, end, req.query);
 
     if (category === 'transactions' || category === 'discount') {
-      const where: any = {
-        status: 'COMPLETED',
-        createdAt: { gte: start, lte: end }
-      };
+      if (impossible) {
+        return res.status(200).json({
+          success: true,
+          data: [],
+          pagination: {
+            page,
+            limit,
+            total: 0,
+            totalPages: 1,
+          }
+        });
+      }
 
       const [txns, total] = await Promise.all([
         prisma.transaction.findMany({
-          where,
+          where: txWhere,
           include: {
             customer: { select: { id: true, fullName: true, groupId: true } },
             worker: { select: { id: true, fullName: true } },
@@ -197,7 +266,7 @@ export const getReportData = async (req: Request, res: Response, next: NextFunct
           skip,
           take: limit,
         }),
-        prisma.transaction.count({ where })
+        prisma.transaction.count({ where: txWhere })
       ]);
 
       const data = txns.map(t => ({
@@ -208,6 +277,9 @@ export const getReportData = async (req: Request, res: Response, next: NextFunct
         workerName: t.worker?.fullName || "Worker",
         groupId: t.customer?.groupId || "default-group",
         fuel: t.fuelType || "Petrol",
+        fuelType: t.fuelType || "Petrol",
+        paymentMode: t.paymentMode || "Cash",
+        paymentType: t.paymentMode || "Cash",
         litres: t.litres || 0,
         amount: t.amount || 0,
         discountPercent: t.discountPercent || 0,
@@ -285,10 +357,12 @@ export const getReportData = async (req: Request, res: Response, next: NextFunct
           include: {
             user: { select: { id: true, status: true, mobile: true, email: true } },
             station: { select: { id: true, name: true } },
-            transactions: {
-              where: { status: 'COMPLETED' },
-              select: { id: true, amount: true, discountAmount: true, createdAt: true }
-            }
+            transactions: impossible
+              ? false
+              : {
+                  where: txWhere,
+                  select: { id: true, amount: true, discountAmount: true, createdAt: true }
+                }
           },
           orderBy: { joinedAt: 'desc' },
           skip,
@@ -298,7 +372,7 @@ export const getReportData = async (req: Request, res: Response, next: NextFunct
       ]);
 
       const data = workers.map(w => {
-        const txns = w.transactions || [];
+        const txns = !impossible && Array.isArray(w.transactions) ? w.transactions : [];
         const discount = txns.reduce((s, t) => s + (t.discountAmount || 0), 0);
         let lastAct = w.joinedAt.toISOString();
         if (txns.length > 0) {
@@ -309,7 +383,7 @@ export const getReportData = async (req: Request, res: Response, next: NextFunct
           id: w.id,
           name: w.fullName,
           status: (w.user?.status?.toLowerCase() || 'active'),
-          scans: Math.max(w.scans || 0, txns.length),
+          scans: txns.length,
           transactions: txns.length,
           discountProcessed: discount,
           lastActivity: lastAct,
@@ -339,10 +413,12 @@ export const getReportData = async (req: Request, res: Response, next: NextFunct
               where: { isDeleted: false },
               select: {
                 id: true,
-                transactions: {
-                  where: { status: 'COMPLETED' },
-                  select: { id: true, amount: true, discountAmount: true }
-                }
+                transactions: impossible
+                  ? false
+                  : {
+                      where: txWhere,
+                      select: { id: true, amount: true, discountAmount: true }
+                    }
               }
             }
           },
@@ -357,8 +433,9 @@ export const getReportData = async (req: Request, res: Response, next: NextFunct
         let txnsCount = 0;
         let discGen = 0;
         for (const c of g.customers) {
-          txnsCount += c.transactions.length;
-          for (const t of c.transactions) {
+          const cTxns = !impossible && Array.isArray(c.transactions) ? c.transactions : [];
+          txnsCount += cTxns.length;
+          for (const t of cTxns) {
             discGen += (t.discountAmount || 0);
           }
         }
@@ -394,22 +471,22 @@ export const exportReport = async (req: Request, res: Response, next: NextFuncti
   try {
     const { category = 'transactions', startDate, endDate, format = 'csv' } = req.query;
     const { start, end } = parseDateRange(startDate, endDate);
+    const { where: txWhere, impossible } = buildTransactionWhere(start, end, req.query);
 
     let headers: { key: string; label: string; width?: number }[] = [];
     let rows: Record<string, any>[] = [];
 
     if (category === 'transactions' || category === 'discount') {
-      const txns = await prisma.transaction.findMany({
-        where: {
-          status: 'COMPLETED',
-          createdAt: { gte: start, lte: end }
-        },
-        include: {
-          customer: { select: { fullName: true } },
-          worker: { select: { fullName: true } },
-        },
-        orderBy: { createdAt: 'desc' }
-      });
+      const txns = impossible
+        ? []
+        : await prisma.transaction.findMany({
+            where: txWhere,
+            include: {
+              customer: { select: { fullName: true } },
+              worker: { select: { fullName: true } },
+            },
+            orderBy: { createdAt: 'desc' }
+          });
 
       headers = [
         { key: 'id', label: 'Transaction ID', width: 36 },
@@ -417,6 +494,7 @@ export const exportReport = async (req: Request, res: Response, next: NextFuncti
         { key: 'customer', label: 'Customer', width: 22 },
         { key: 'worker', label: 'Worker', width: 22 },
         { key: 'fuel', label: 'Fuel', width: 12 },
+        { key: 'paymentMode', label: 'Payment Mode', width: 16 },
         { key: 'litres', label: 'Litres', width: 12 },
         { key: 'amount', label: 'Amount (INR)', width: 16 },
         { key: 'discountPercent', label: 'Discount %', width: 14 },
@@ -429,6 +507,7 @@ export const exportReport = async (req: Request, res: Response, next: NextFuncti
         customer: t.customer?.fullName || 'Customer',
         worker: t.worker?.fullName || 'Worker',
         fuel: t.fuelType || 'Petrol',
+        paymentMode: t.paymentMode || 'Cash',
         litres: t.litres || 0,
         amount: t.amount || 0,
         discountPercent: `${t.discountPercent || 0}%`,
@@ -479,10 +558,12 @@ export const exportReport = async (req: Request, res: Response, next: NextFuncti
         where: { isDeleted: false },
         include: {
           user: { select: { mobile: true, email: true, status: true } },
-          transactions: {
-            where: { status: 'COMPLETED' },
-            select: { discountAmount: true, createdAt: true }
-          }
+          transactions: impossible
+            ? false
+            : {
+                where: txWhere,
+                select: { discountAmount: true, createdAt: true }
+              }
         },
         orderBy: { joinedAt: 'desc' }
       });
@@ -499,7 +580,7 @@ export const exportReport = async (req: Request, res: Response, next: NextFuncti
       ];
 
       rows = workers.map(w => {
-        const txns = w.transactions || [];
+        const txns = !impossible && Array.isArray(w.transactions) ? w.transactions : [];
         const discount = txns.reduce((s, t) => s + (t.discountAmount || 0), 0);
         let lastAct = new Date(w.joinedAt).toLocaleDateString('en-IN', { dateStyle: 'medium' });
         if (txns.length > 0) {
@@ -511,7 +592,7 @@ export const exportReport = async (req: Request, res: Response, next: NextFuncti
           name: w.fullName,
           phone: w.user?.mobile || '',
           status: w.user?.status || 'ACTIVE',
-          scans: Math.max(w.scans || 0, txns.length),
+          scans: txns.length,
           transactions: txns.length,
           discount,
           lastActivity: lastAct,
@@ -524,10 +605,12 @@ export const exportReport = async (req: Request, res: Response, next: NextFuncti
           customers: {
             where: { isDeleted: false },
             select: {
-              transactions: {
-                where: { status: 'COMPLETED' },
-                select: { discountAmount: true }
-              }
+              transactions: impossible
+                ? false
+                : {
+                    where: txWhere,
+                    select: { discountAmount: true }
+                  }
             }
           }
         },
@@ -546,8 +629,9 @@ export const exportReport = async (req: Request, res: Response, next: NextFuncti
         let txnsCount = 0;
         let discGen = 0;
         for (const c of g.customers) {
-          txnsCount += c.transactions.length;
-          for (const t of c.transactions) {
+          const cTxns = !impossible && Array.isArray(c.transactions) ? c.transactions : [];
+          txnsCount += cTxns.length;
+          for (const t of cTxns) {
             discGen += (t.discountAmount || 0);
           }
         }
