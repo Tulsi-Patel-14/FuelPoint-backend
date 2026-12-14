@@ -28,6 +28,12 @@ enum FuelType {
   CNG
 }
 
+enum PaymentMode {
+  Cash
+  UPI
+  Card
+}
+
 enum TransactionStatus {
   PENDING
   COMPLETED
@@ -146,6 +152,7 @@ model Transaction {
   station         Station           @relation(fields: [stationId], references: [id])
   
   fuelType        FuelType
+  paymentMode     PaymentMode       @default(Cash)
   litres          Float
   amount          Float
   discountPercent Float
@@ -181,5 +188,16 @@ model PasswordResetToken {
   @@index([userId])
   @@index([tokenHash])
   @@index([expiresAt])
+}
+
+model Shift {
+  id        String   @id @default(uuid())
+  key       String   @unique
+  name      String
+  startTime String
+  endTime   String
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 

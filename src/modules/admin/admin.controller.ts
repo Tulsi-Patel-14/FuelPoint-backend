@@ -471,6 +471,8 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
       discountAmount: t.discountAmount,
       litres: t.litres,
       fuel: t.fuelType,
+      fuelType: t.fuelType,
+      paymentMode: t.paymentMode,
       createdAt: t.createdAt
     }));
 
@@ -849,6 +851,9 @@ export const createWorker = async (req: Request, res: Response, next: NextFuncti
 
     const customId = await generateNextWorkerId(prisma, workerFullName);
 
+    const trimmedShift = typeof shift === 'string' ? shift.trim() : '';
+    const resolvedShift = trimmedShift || (await prisma.shift.findFirst({ orderBy: { sortOrder: 'asc' } }))?.name || 'Morning';
+
     const user = await prisma.user.create({
       data: {
         email: cleanEmail,
@@ -860,7 +865,7 @@ export const createWorker = async (req: Request, res: Response, next: NextFuncti
           create: {
             customId,
             fullName: workerFullName,
-            shift: shift || 'Morning',
+            shift: resolvedShift,
             ...(stationConnect && { station: stationConnect })
           } as any
         }
