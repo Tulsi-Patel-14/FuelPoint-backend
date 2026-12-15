@@ -4,6 +4,7 @@ import { generateTokens } from '../../utils/jwt';
 import crypto from 'crypto';
 import { generateNextCustomerId, formatCustomerId, formatTransactionId } from '../../utils/idGenerator';
 import { checkStationGeofence } from '../../utils/geofence';
+import { notifyAdmins } from '../notification/notification.service';
 
 
 // In-memory store for OTPs (For production, consider using Redis)
@@ -96,14 +97,13 @@ export const register = async (req: Request, res: Response, next: NextFunction) 
       include: { customerProfile: true }
     });
 
-    // Create admin notification
-    await prisma.notification.create({
-      data: {
-        type: 'registration',
-        title: 'New Customer Registered',
-        message: `${fullName} (${mobile}) has registered on the app.`
-      }
-    });
+    // Create admin notification and dispatch push to active admin devices (non-blocking)
+    await notifyAdmins({
+      type: 'registration',
+      title: 'New Customer Registered',
+      message: `${fullName} (${mobile}) has registered on the app.`,
+      data: { customerId: (user as any).customerProfile?.id || user.id },
+    }).catch((err) => console.error('[Notification] Admin registration notify failed:', err));
 
     // Generate tokens for auto-login after registration
     const { accessToken, refreshToken } = generateTokens(user.id, user.role);

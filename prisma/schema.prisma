@@ -56,6 +56,7 @@ model User {
   adminProfile    AdminProfile?
 
   notifications Notification[]
+  deviceTokens  DeviceToken[]
   passwordResetTokens PasswordResetToken[]
 }
 
@@ -165,15 +166,81 @@ model Transaction {
   updatedAt       DateTime          @updatedAt
 }
 
+enum DevicePlatform {
+  ANDROID
+  IOS
+  WEB
+}
+
+enum AppType {
+  CUSTOMER
+  WORKER
+  ADMIN
+}
+
+enum NotificationAudience {
+  USER
+  CUSTOMER
+  WORKER
+  ALL
+  ADMIN
+}
+
+enum NotificationDeliveryStatus {
+  PENDING
+  SCHEDULED
+  PROCESSING
+  SENT
+  PARTIAL
+  FAILED
+}
+
+model DeviceToken {
+  id         String         @id @default(uuid())
+  userId     String
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token      String         @unique
+  platform   DevicePlatform @default(ANDROID)
+  appType    AppType
+  deviceInfo String?
+  active     Boolean        @default(true)
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  @@index([userId, active])
+  @@index([appType, active])
+}
+
 model Notification {
-  id        String   @id @default(uuid())
-  userId    String?
-  user      User?    @relation(fields: [userId], references: [id])
-  type      String
-  title     String
-  message   String
-  read      Boolean  @default(false)
-  createdAt DateTime @default(now())
+  id             String                     @id @default(uuid())
+  userId         String?
+  user           User?                      @relation(fields: [userId], references: [id])
+  type           String
+  title          String
+  message        String
+  read           Boolean                    @default(false)
+  audience       NotificationAudience       @default(USER)
+  data           Json?
+  actionType     String?
+  actions        Json?
+  actionStatus   String?
+  actedAt        DateTime?
+  actedBy        String?
+  deliveryStatus NotificationDeliveryStatus @default(SENT)
+  scheduledAt    DateTime?
+  sentAt         DateTime?
+  failureReason  String?
+  campaignId     String?
+  totalTargets   Int?
+  successCount   Int?
+  failureCount   Int?
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @default(now()) @updatedAt
+
+  @@index([userId, read, createdAt])
+  @@index([audience, createdAt])
+  @@index([deliveryStatus, scheduledAt])
+  @@index([campaignId])
 }
 
 model PasswordResetToken {
@@ -201,3 +268,32 @@ model Shift {
   updatedAt DateTime @updatedAt
 }
 
+
+enum AdMediaType {
+  IMAGE
+  VIDEO
+}
+
+enum AdAudience {
+  ALL
+  CUSTOMER
+  WORKER
+  ADMIN
+}
+
+model Advertisement {
+  id           String      @id @default(uuid())
+  title        String
+  description  String?
+  mediaType    AdMediaType @default(IMAGE)
+  mediaUrl     String?
+  audience     AdAudience  @default(ALL)
+  displayOrder Int         @default(0)
+  active       Boolean     @default(true)
+  startsAt     DateTime?
+  endsAt       DateTime?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([active, displayOrder])
+}
