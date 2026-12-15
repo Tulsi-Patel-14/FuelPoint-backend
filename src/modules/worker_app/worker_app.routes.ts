@@ -3,7 +3,7 @@ import {
   requestOtp,
   verifyOtpAndLogin,
   scanCustomerQR,
-  verifyCustomerOtp,
+  calculateTransaction,
   submitTransaction,
   getTodayTransactions,
   getWorkerProfile,
@@ -41,14 +41,12 @@ router.use(roleMiddleware([Role.WORKER]));
 // 3. Scan Customer QR
 router.post('/qr/scan', scanCustomerQR);
 
-// Verify Customer OTP
-router.post('/qr/verify-otp', verifyCustomerOtp);
-
 // Customer Verification Data Endpoint
 router.get('/customer/:id', getCustomerDetails);
 router.get('/customer/details/:id', getCustomerDetails);
 
-// 4. Submit Fuel Transaction
+// 4. Calculate & Submit Fuel Transaction
+router.post('/transactions/calculate', calculateTransaction);
 router.post('/transactions/submit', submitTransaction);
 
 // 5. View Today's Transactions

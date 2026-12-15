@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { FuelType } from '@prisma/client';
+import { FuelType, PaymentMode } from '@prisma/client';
 import prisma from '../../utils/prisma';
 import { generateTokens } from '../../utils/jwt';
 import { generateNextTransactionId } from '../../utils/idGenerator';
@@ -7,6 +7,28 @@ import { generateNextTransactionId } from '../../utils/idGenerator';
 // In-memory store for OTPs (For production, consider using Redis)
 // Format: { "9876543210": { otp: "1234", expiresAt: 1699999999999 } }
 const otpStore = new Map<string, { otp: string; expiresAt: number }>();
+
+const parseFuelType = (raw: unknown): { value?: FuelType; error?: string } => {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { value: FuelType.Petrol };
+  }
+  const norm = String(raw).trim().toLowerCase();
+  if (norm === 'petrol') return { value: FuelType.Petrol };
+  if (norm === 'diesel') return { value: FuelType.Diesel };
+  if (norm === 'cng') return { value: FuelType.CNG };
+  return { error: 'Invalid fuel type. Allowed values: Petrol, Diesel, CNG.' };
+};
+
+const parsePaymentMode = (raw: unknown): { value?: PaymentMode; error?: string } => {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { value: PaymentMode.Cash };
+  }
+  const norm = String(raw).trim().toLowerCase();
+  if (norm === 'cash') return { value: PaymentMode.Cash };
+  if (norm === 'upi') return { value: PaymentMode.UPI };
+  if (norm === 'card') return { value: PaymentMode.Card };
+  return { error: 'Invalid payment mode. Allowed values: Cash, UPI, Card.' };
+};
 
 /**
  * 1. Request OTP (Only existing WORKER users)
@@ -201,29 +223,7 @@ export const scanCustomerQR = async (req: Request, res: Response, next: NextFunc
 };
 
 /**
- * Verify Customer OTP
- */
-export const verifyCustomerOtp = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { customerId, qrSessionId, otp } = req.body;
-
-    if (!customerId || !qrSessionId || !otp) {
-      return res.status(400).json({ success: false, message: 'Missing required fields.' });
-    }
-
-    if (otp === '111111') {
-      return res.status(400).json({ success: false, message: 'Invalid OTP! Please try again.' });
-    }
-
-    return res.status(200).json({ success: true, message: 'OTP Verified successfully.' });
-  } catch (error) {
-    console.error('[verifyCustomerOtp] Error:', error);
-    next(error);
-  }
-};
-
-/**
- * Get Customer Details (Verification / Details Screen)
+ * Get Customer Details (Details Screen)
  * GET /api/v1/worker-app/customer/:id
  */
 export const getCustomerDetails = async (req: Request, res: Response, next: NextFunction) => {
@@ -294,12 +294,155 @@ export const getCustomerDetails = async (req: Request, res: Response, next: Next
 };
 
 /**
+ * 3b. Calculate Fuel Discount & Settlement Preview
+ */
+export const calculateTransaction = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = (req as any).user?.userId || (req as any).user?.id;
+    const { qrSessionId, customerId, customId, fuelAmount, amount, fuelType, paymentMode } = req.body;
+
+    let worker = await prisma.workerProfile.findFirst({
+      where: {
+        OR: [
+          { userId: userId || '' },
+          { id: userId || '' },
+          { customId: userId || '' }
+        ]
+      },
+      include: { station: true }
+    });
+
+    if (!worker) {
+      worker = await prisma.workerProfile.findFirst({ include: { station: true } });
+    }
+
+    const targetCustId = customerId || customId || req.body.customer_id;
+    let customer = null;
+    if (targetCustId) {
+      customer = await prisma.customerProfile.findFirst({
+        where: {
+          OR: [
+            { id: String(targetCustId) },
+            { customId: String(targetCustId) },
+            { userId: String(targetCustId) }
+          ]
+        },
+        include: { group: true }
+      });
+    }
+
+    const targetQrId = qrSessionId || req.body.qrToken || req.body.token;
+    if (!customer && targetQrId) {
+      let cleanToken = String(targetQrId);
+      if (cleanToken.startsWith('fuel://customer/')) {
+        cleanToken = cleanToken.replace('fuel://customer/', '');
+      }
+      const qrSession = await prisma.qRSession.findFirst({
+        where: {
+          OR: [
+            { id: cleanToken },
+            { token: cleanToken }
+          ]
+        },
+        include: { customer: { include: { group: true } } }
+      });
+      if (qrSession) {
+        customer = qrSession.customer;
+      }
+    }
+
+    if (!customer) {
+      return res.status(400).json({ success: false, message: 'Customer entity not found.' });
+    }
+
+    const rawAmount = fuelAmount ?? amount ?? req.body.totalAmount;
+    const numericFuelAmount = parseFloat(rawAmount);
+    if (isNaN(numericFuelAmount) || numericFuelAmount <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid fuel amount.' });
+    }
+
+    const fuelResult = parseFuelType(fuelType ?? req.body.fuel_type ?? req.body.fuel);
+    if (fuelResult.error || !fuelResult.value) {
+      return res.status(400).json({ success: false, message: fuelResult.error || 'Invalid fuel type.' });
+    }
+
+    const paymentModeResult = parsePaymentMode(
+      paymentMode ??
+      req.body.payment_mode ??
+      req.body.paymentMethod ??
+      req.body.payment_method ??
+      req.body.paymentType ??
+      req.body.payment_type ??
+      req.body.mode
+    );
+    if (paymentModeResult.error || !paymentModeResult.value) {
+      return res.status(400).json({ success: false, message: paymentModeResult.error || 'Invalid payment mode.' });
+    }
+
+    const formattedFuelType = fuelResult.value;
+    const formattedPaymentMode = paymentModeResult.value;
+
+    const discountPercent = customer.group?.discountPercent || 0;
+    const discountAmount = Number(((numericFuelAmount * discountPercent) / 100).toFixed(2));
+    const finalAmount = Number((numericFuelAmount - discountAmount).toFixed(2));
+
+    let stationName = worker?.station?.name;
+    if (!stationName) {
+      const firstStation = await prisma.station.findFirst();
+      stationName = firstStation?.name || 'FuelPoint Station';
+    }
+
+    res.status(200).json({
+      success: true,
+      data: {
+        customer: {
+          id: customer.id,
+          customerId: customer.id,
+          customId: customer.customId || 'N/A',
+          fullName: customer.fullName,
+          vehicle: customer.vehicle || 'N/A',
+          group: customer.group ? {
+            id: customer.group.id,
+            name: customer.group.name,
+            groupName: customer.group.name,
+            discountPercent: customer.group.discountPercent,
+            discountPercentage: customer.group.discountPercent
+          } : null
+        },
+        fuelType: formattedFuelType,
+        paymentMode: formattedPaymentMode,
+        fuelAmount: numericFuelAmount,
+        discountPercent,
+        discountPercentage: discountPercent,
+        discountAmount,
+        finalAmount,
+        display: {
+          customer: customer.fullName,
+          customerId: customer.customId || customer.id,
+          groupFleet: customer.group?.name || 'Standard Customer',
+          branchTerminal: stationName,
+          attendant: `${worker?.fullName || 'Worker'} (${worker?.customId || worker?.id || 'WRK-001'})`,
+          calculatedRedemptionBadge: `${discountPercent}% OFF`,
+          enteredFuelAmount: `₹${numericFuelAmount.toFixed(2)}`,
+          groupSavings: `₹${discountAmount.toFixed(2)}`,
+          collectFromCustomer: `₹${finalAmount.toFixed(2)}`,
+          fuelType: formattedFuelType,
+          paymentMode: formattedPaymentMode
+        }
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
  * 4. Submit Fuel Transaction
  */
 export const submitTransaction = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = (req as any).user?.userId || (req as any).user?.id;
-    const { qrSessionId, customerId, customId, fuelAmount, amount, fuelType, petrolPumpId, stationId, idempotencyKey } = req.body;
+    const { qrSessionId, customerId, customId, fuelAmount, amount, fuelType, paymentMode, petrolPumpId, stationId, idempotencyKey } = req.body;
 
     // 1. Idempotency Check
     if (idempotencyKey) {
@@ -324,7 +467,9 @@ export const submitTransaction = async (req: Request, res: Response, next: NextF
               customerName: existingTx.customer?.fullName || 'Customer',
               customerCustomId: existingTx.customer?.customId || 'N/A',
               groupName: existingTx.customer?.group?.name || 'Standard',
-              petrolPumpName: existingTx.station?.name || 'Station'
+              petrolPumpName: existingTx.station?.name || 'Station',
+              fuelType: existingTx.fuelType,
+              paymentMode: existingTx.paymentMode
             }
           }
         });
@@ -397,19 +542,32 @@ export const submitTransaction = async (req: Request, res: Response, next: NextF
       return res.status(400).json({ success: false, message: 'QR code was already used for a transaction.' });
     }
 
-    // 5. Amount & Fuel Type
+    // 5. Amount, Fuel Type & Payment Mode
     const rawAmount = fuelAmount ?? amount ?? req.body.totalAmount;
     const numericFuelAmount = parseFloat(rawAmount);
     if (isNaN(numericFuelAmount) || numericFuelAmount <= 0) {
       return res.status(400).json({ success: false, message: 'Invalid fuel amount.' });
     }
 
-    let formattedFuelType: FuelType = FuelType.Petrol;
-    const rawFuelType = fuelType || req.body.fuel_type || 'Petrol';
-    const normFuel = String(rawFuelType).trim().toLowerCase();
-    if (normFuel === 'diesel') formattedFuelType = FuelType.Diesel;
-    else if (normFuel === 'cng') formattedFuelType = FuelType.CNG;
-    else formattedFuelType = FuelType.Petrol;
+    const fuelResult = parseFuelType(fuelType ?? req.body.fuel_type ?? req.body.fuel);
+    if (fuelResult.error || !fuelResult.value) {
+      return res.status(400).json({ success: false, message: fuelResult.error || 'Invalid fuel type.' });
+    }
+    const formattedFuelType = fuelResult.value;
+
+    const paymentModeResult = parsePaymentMode(
+      paymentMode ??
+      req.body.payment_mode ??
+      req.body.paymentMethod ??
+      req.body.payment_method ??
+      req.body.paymentType ??
+      req.body.payment_type ??
+      req.body.mode
+    );
+    if (paymentModeResult.error || !paymentModeResult.value) {
+      return res.status(400).json({ success: false, message: paymentModeResult.error || 'Invalid payment mode.' });
+    }
+    const formattedPaymentMode = paymentModeResult.value;
 
     // 6. Discount Calculations
     const discountPercent = customer.group?.discountPercent || 0;
@@ -451,6 +609,7 @@ export const submitTransaction = async (req: Request, res: Response, next: NextF
           workerId: worker.id,
           stationId: validStationId,
           fuelType: formattedFuelType,
+          paymentMode: formattedPaymentMode,
           amount: numericFuelAmount,
           discountPercent,
           discountAmount,
@@ -491,7 +650,9 @@ export const submitTransaction = async (req: Request, res: Response, next: NextF
           customerName: transaction.customer?.fullName || 'Customer',
           customerCustomId: transaction.customer?.customId || 'N/A',
           groupName: transaction.customer?.group?.name || 'Standard',
-          petrolPumpName: transaction.station?.name || 'Station'
+          petrolPumpName: transaction.station?.name || 'Station',
+          fuelType: transaction.fuelType,
+          paymentMode: transaction.paymentMode
         }
       }
     });
@@ -548,7 +709,9 @@ export const getTodayTransactions = async (req: Request, res: Response, next: Ne
       transactionId: tx.id,
       displayId: tx.customId || tx.id,
       customerName: tx.customer?.fullName || 'Unknown Customer',
-      customerCustomId: tx.customer?.customId || 'N/A'
+      customerCustomId: tx.customer?.customId || 'N/A',
+      fuelType: tx.fuelType,
+      paymentMode: tx.paymentMode
     }));
 
     res.status(200).json({
@@ -657,7 +820,9 @@ export const getMonthlySummary = async (req: Request, res: Response, next: NextF
       transactionId: tx.id,
       displayId: tx.customId || tx.id,
       customerName: tx.customer?.fullName || 'Unknown Customer',
-      customerCustomId: tx.customer?.customId || 'N/A'
+      customerCustomId: tx.customer?.customId || 'N/A',
+      fuelType: tx.fuelType,
+      paymentMode: tx.paymentMode
     }));
 
     res.status(200).json({
@@ -715,7 +880,9 @@ export const getYearlySummary = async (req: Request, res: Response, next: NextFu
       transactionId: tx.id,
       displayId: tx.customId || tx.id,
       customerName: tx.customer?.fullName || 'Unknown Customer',
-      customerCustomId: tx.customer?.customId || 'N/A'
+      customerCustomId: tx.customer?.customId || 'N/A',
+      fuelType: tx.fuelType,
+      paymentMode: tx.paymentMode
     }));
 
     res.status(200).json({
@@ -744,8 +911,6 @@ export const getTransactions = async (req: Request, res: Response, next: NextFun
     if (!worker) return res.status(404).json({ success: false, message: 'Worker not found.' });
 
     const filterType = req.query.filterType as string || 'ALL';
-    const limit = parseInt(req.query.limit as string) || 10;
-    const page = parseInt(req.query.page as string) || 1;
     const searchQuery = (req.query.searchQuery as string || '').trim();
 
     let whereClause: any = {
@@ -783,39 +948,28 @@ export const getTransactions = async (req: Request, res: Response, next: NextFun
       ];
     }
 
-    const skip = (page - 1) * limit;
-
-    const [transactions, totalCount] = await Promise.all([
-      prisma.transaction.findMany({
-        where: whereClause,
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-        include: {
-          customer: { select: { fullName: true, customId: true, vehicle: true, group: true } }
-        }
-      }),
-      prisma.transaction.count({ where: whereClause })
-    ]);
+    const transactions = await prisma.transaction.findMany({
+      where: whereClause,
+      orderBy: { createdAt: 'desc' },
+      include: {
+        customer: { select: { fullName: true, customId: true, vehicle: true, group: true } }
+      }
+    });
 
     const formattedTransactions = transactions.map(tx => ({
       ...tx,
       transactionId: tx.id,
       displayId: tx.customId || tx.id,
       customerName: tx.customer?.fullName || 'Unknown Customer',
-      customerCustomId: tx.customer?.customId || 'N/A'
+      customerCustomId: tx.customer?.customId || 'N/A',
+      fuelType: tx.fuelType,
+      paymentMode: tx.paymentMode
     }));
 
     res.status(200).json({
       success: true,
       data: {
-        transactions: formattedTransactions,
-        pagination: {
-          total: totalCount,
-          page,
-          limit,
-          totalPages: Math.ceil(totalCount / limit)
-        }
+        transactions: formattedTransactions
       }
     });
   } catch (error) {
@@ -873,7 +1027,9 @@ export const getDashboardData = async (req: Request, res: Response, next: NextFu
       transactionId: tx.id,
       displayId: tx.customId || tx.id,
       customerName: tx.customer?.fullName || 'Unknown Customer',
-      customerCustomId: tx.customer?.customId || 'N/A'
+      customerCustomId: tx.customer?.customId || 'N/A',
+      fuelType: tx.fuelType,
+      paymentMode: tx.paymentMode
     }));
 
     res.status(200).json({
@@ -945,6 +1101,8 @@ export const getTransactionById = async (req: Request, res: Response, next: Next
       groupType: group?.name || 'Standard',
       discountPercentage: transaction.discountPercent,
       fuelAmount: transaction.amount,
+      fuelType: transaction.fuelType,
+      paymentMode: transaction.paymentMode,
       stationName: transaction.station?.name || 'Station'
     };
 

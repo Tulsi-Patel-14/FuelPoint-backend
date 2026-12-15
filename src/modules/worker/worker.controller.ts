@@ -1,5 +1,6 @@
 import prisma from '../../utils/prisma';
 import { Request, Response, NextFunction } from 'express';
+import { FuelType, PaymentMode } from '@prisma/client';
 
 import { generateTokens } from '../../utils/jwt';
 import bcrypt from 'bcrypt';
@@ -108,7 +109,7 @@ export const scanQR = async (req: Request, res: Response, next: NextFunction) =>
 export const redeemTransaction = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = (req as any).user.userId;
-    const { qrSessionId, customerId, fuelAmount, petrolPumpId, idempotencyKey } = req.body;
+    const { qrSessionId, customerId, fuelAmount, fuelType, paymentMode, petrolPumpId, idempotencyKey } = req.body;
 
     if (idempotencyKey) {
       const existingTx = await prisma.transaction.findFirst({
@@ -131,6 +132,37 @@ export const redeemTransaction = async (req: Request, res: Response, next: NextF
       return res.status(400).json({ success: false, message: 'QR_ALREADY_USED' });
     }
 
+    const rawFuelType = fuelType ?? req.body.fuel_type ?? req.body.fuel;
+    let formattedFuelType: FuelType = FuelType.Petrol;
+    if (rawFuelType !== undefined && rawFuelType !== null && String(rawFuelType).trim() !== '') {
+      const normFuel = String(rawFuelType).trim().toLowerCase();
+      if (normFuel === 'petrol') formattedFuelType = FuelType.Petrol;
+      else if (normFuel === 'diesel') formattedFuelType = FuelType.Diesel;
+      else if (normFuel === 'cng') formattedFuelType = FuelType.CNG;
+      else {
+        return res.status(400).json({ success: false, message: 'Invalid fuel type. Allowed values: Petrol, Diesel, CNG.' });
+      }
+    }
+
+    const rawPaymentMode =
+      paymentMode ??
+      req.body.payment_mode ??
+      req.body.paymentMethod ??
+      req.body.payment_method ??
+      req.body.paymentType ??
+      req.body.payment_type ??
+      req.body.mode;
+    let formattedPaymentMode: PaymentMode = PaymentMode.Cash;
+    if (rawPaymentMode !== undefined && rawPaymentMode !== null && String(rawPaymentMode).trim() !== '') {
+      const normMode = String(rawPaymentMode).trim().toLowerCase();
+      if (normMode === 'cash') formattedPaymentMode = PaymentMode.Cash;
+      else if (normMode === 'upi') formattedPaymentMode = PaymentMode.UPI;
+      else if (normMode === 'card') formattedPaymentMode = PaymentMode.Card;
+      else {
+        return res.status(400).json({ success: false, message: 'Invalid payment mode. Allowed values: Cash, UPI, Card.' });
+      }
+    }
+
     const discountPercent = customer.group?.discountPercent || 0;
     const discountAmount = (fuelAmount * discountPercent) / 100;
     const finalAmount = fuelAmount - discountAmount;
@@ -144,7 +176,8 @@ export const redeemTransaction = async (req: Request, res: Response, next: NextF
           customerId: customer.id,
           workerId: worker.id,
           stationId: petrolPumpId || worker.stationId || 'default-station',
-          fuelType: 'Petrol',
+          fuelType: formattedFuelType,
+          paymentMode: formattedPaymentMode,
           amount: fuelAmount,
           discountPercent,
           discountAmount,

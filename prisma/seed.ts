@@ -25,6 +25,20 @@ async function main() {
       longitude: 72.8777
     }
   });
+
+  const defaultShifts = [
+    { key: 'shift_1', name: 'Morning', startTime: '06:00', endTime: '14:00', sortOrder: 1 },
+    { key: 'shift_2', name: 'Evening', startTime: '14:00', endTime: '22:00', sortOrder: 2 },
+    { key: 'shift_3', name: 'Night', startTime: '22:00', endTime: '06:00', sortOrder: 3 },
+  ];
+
+  for (const s of defaultShifts) {
+    await prisma.shift.upsert({
+      where: { key: s.key },
+      update: {},
+      create: s,
+    });
+  }
 }
 
 main().then(() => console.log('Seeded')).catch(console.error);

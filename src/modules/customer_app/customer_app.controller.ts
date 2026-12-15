@@ -38,6 +38,8 @@ const formatTransactions = (txs: any[], defaultGroupName?: string) =>
       workerId: workerCustomId,
       workerName: worker?.fullName || tx.workerName || 'Nayra Singh',
       groupName: customer?.group?.name || defaultGroupName || 'Standard Group',
+      fuelType: tx.fuelType,
+      paymentMode: tx.paymentMode ?? null,
       discountPercent: tx.discountPercent || 0,
       discountPercentage: tx.discountPercent || 0,
       fuelTotal: tx.amount,
@@ -643,7 +645,6 @@ export const getTransactions = async (req: Request, res: Response, next: NextFun
     if (!profile) return res.status(404).json({ success: false, message: 'Profile not found.' });
 
     const filterType = req.query.filterType as string || 'TODAY';
-    const limit = parseInt(req.query.limit as string) || 10;
 
     let whereClause: any = {
       customerId: profile.id,
@@ -667,7 +668,6 @@ export const getTransactions = async (req: Request, res: Response, next: NextFun
     const transactions = await prisma.transaction.findMany({
       where: whereClause,
       orderBy: { createdAt: 'desc' },
-      take: filterType === 'ALL' ? undefined : limit,
       include: { station: true, worker: { select: { fullName: true } } }
     });
 
@@ -737,6 +737,8 @@ export const getTransactionById = async (req: Request, res: Response, next: Next
         workerId: wrkCustomId,
         workerName: transaction.worker?.fullName || 'Worker',
         groupName: profile.group?.name || 'Standard Group',
+        fuelType: transaction.fuelType,
+        paymentMode: transaction.paymentMode,
         discountPercent: transaction.discountPercent || 0,
         discountPercentage: transaction.discountPercent || 0,
         fuelTotal: transaction.amount,

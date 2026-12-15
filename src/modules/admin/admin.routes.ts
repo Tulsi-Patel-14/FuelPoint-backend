@@ -16,6 +16,11 @@ import {
   getReportData,
   exportReport
 } from './report.controller';
+import {
+  getShifts,
+  updateShift,
+  updateShifts
+} from './shift.controller';
 import { authMiddleware } from '../../middlewares/auth.middleware';
 import { roleMiddleware } from '../../middlewares/role.middleware';
 import { Role } from '@prisma/client';
@@ -93,6 +98,11 @@ router.get('/stations/:id', getStationById);
 router.post('/stations', createStation);
 router.put('/stations/:id', updateStation);
 router.delete('/stations/:id', deleteStation);
+
+// Shifts
+router.get('/shifts', getShifts);
+router.put('/shifts', updateShifts);
+router.put('/shifts/:id', updateShift);
 
 // QR
 router.post('/qr/generate', generateQR);
