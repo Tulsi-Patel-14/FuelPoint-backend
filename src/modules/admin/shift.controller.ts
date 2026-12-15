@@ -36,7 +36,7 @@ const formatShift = (s: {
   sortOrder: s.sortOrder,
 });
 
-const ensureDefaultShifts = async () => {
+export const ensureDefaultShifts = async () => {
   let shifts = await prisma.shift.findMany({
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
   });

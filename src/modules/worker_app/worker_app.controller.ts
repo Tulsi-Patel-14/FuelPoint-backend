@@ -4,6 +4,52 @@ import { sendNotificationToUser } from '../notification/notification.service';
 import prisma from '../../utils/prisma';
 import { generateTokens } from '../../utils/jwt';
 import { generateNextTransactionId } from '../../utils/idGenerator';
+import { ensureDefaultShifts } from '../admin/shift.controller';
+
+const resolveWorkerShiftMeta = async (shiftValue?: string | null) => {
+  const trimmed = String(shiftValue ?? '').trim();
+  if (!trimmed) {
+    return {
+      shiftStartTime: null,
+      shiftEndTime: null,
+      shiftTime: null,
+      shiftDetails: null,
+    };
+  }
+
+  const shifts = await ensureDefaultShifts();
+  const lower = trimmed.toLowerCase();
+  const matched = shifts.find(
+    (s) =>
+      s.name.trim().toLowerCase() === lower ||
+      s.key.trim().toLowerCase() === lower ||
+      s.id === trimmed
+  );
+
+  if (!matched) {
+    return {
+      shiftStartTime: null,
+      shiftEndTime: null,
+      shiftTime: null,
+      shiftDetails: null,
+    };
+  }
+
+  return {
+    shift: matched.name,
+    shiftStartTime: matched.startTime,
+    shiftEndTime: matched.endTime,
+    shiftTime: `${matched.startTime} - ${matched.endTime}`,
+    shiftDetails: {
+      id: matched.id,
+      key: matched.key,
+      name: matched.name,
+      startTime: matched.startTime,
+      endTime: matched.endTime,
+      sortOrder: matched.sortOrder,
+    },
+  };
+};
 
 // In-memory store for OTPs (For production, consider using Redis)
 // Format: { "9876543210": { otp: "1234", expiresAt: 1699999999999 } }
@@ -107,6 +153,7 @@ export const verifyOtpAndLogin = async (req: Request, res: Response, next: NextF
 
     // Generate JWT Tokens
     const { accessToken, refreshToken } = generateTokens(user.id, user.role);
+    const shiftMeta = await resolveWorkerShiftMeta(user.workerProfile?.shift);
 
     res.status(200).json({
       success: true,
@@ -114,6 +161,11 @@ export const verifyOtpAndLogin = async (req: Request, res: Response, next: NextF
       data: {
         token: accessToken,
         user: user.workerProfile
+          ? {
+              ...user.workerProfile,
+              ...shiftMeta,
+            }
+          : null,
       }
     });
   } catch (error) {
@@ -764,10 +816,12 @@ export const getWorkerProfile = async (req: Request, res: Response, next: NextFu
     if (!user || !user.workerProfile) {
       const fallbackWorker = await prisma.workerProfile.findFirst({ include: { user: true, station: true } });
       if (fallbackWorker) {
+        const fallbackShiftMeta = await resolveWorkerShiftMeta(fallbackWorker.shift);
         return res.status(200).json({
           success: true,
           data: {
             ...fallbackWorker,
+            ...fallbackShiftMeta,
             customId: fallbackWorker.customId || 'N/A',
             mobile: fallbackWorker.user?.mobile || 'N/A',
             email: fallbackWorker.user?.email || 'N/A'
@@ -777,8 +831,10 @@ export const getWorkerProfile = async (req: Request, res: Response, next: NextFu
       return res.status(404).json({ success: false, message: 'Worker profile not found.' });
     }
 
+    const shiftMeta = await resolveWorkerShiftMeta(user.workerProfile.shift);
     const profileData = {
       ...user.workerProfile,
+      ...shiftMeta,
       customId: user.workerProfile.customId || 'N/A',
       mobile: user.mobile,
       email: user.email,
