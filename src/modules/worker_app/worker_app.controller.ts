@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
-import { FuelType, PaymentMode } from '@prisma/client';
+import { FuelType, AppType, PaymentMode } from '@prisma/client';
+import { sendNotificationToUser } from '../notification/notification.service';
 import prisma from '../../utils/prisma';
 import { generateTokens } from '../../utils/jwt';
 import { generateNextTransactionId } from '../../utils/idGenerator';
@@ -689,6 +690,18 @@ export const submitTransaction = async (req: Request, res: Response, next: NextF
 
       return newTx;
     });
+
+    if (customer?.userId) {
+      void sendNotificationToUser({
+        userId: customer.userId,
+        type: 'TRANSACTION_COMPLETED',
+        title: 'Fuel Discount Applied',
+        message: `Saved ₹${discountAmount.toFixed(2)} on your ₹${numericFuelAmount.toFixed(2)} ${formattedFuelType} fueling. Final payable: ₹${finalAmount.toFixed(2)}.`,
+        data: { transactionId: transaction.id, customId: transaction.customId || transaction.id },
+        actionType: 'VIEW_TRANSACTION',
+        appTypes: [AppType.CUSTOMER],
+      }).catch((err) => console.error('[Notification] Transaction push failed:', err));
+    }
 
     res.status(200).json({
       success: true,

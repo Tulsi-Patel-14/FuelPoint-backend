@@ -37,6 +37,22 @@ router.use(authMiddleware);
 router.use(roleMiddleware([Role.ADMIN, Role.SUPER_ADMIN]));
 
 import multer from 'multer';
+import {
+  listAdvertisements, createAdvertisement, updateAdvertisement,
+  toggleAdvertisement, deleteAdvertisement, uploadAdMedia
+} from '../advertisement/advertisement.controller';
+import {
+  sendAdminNotification,
+  scheduleAdminNotification,
+  getAdminNotificationHistory,
+  getAdminNotificationStatus,
+  executeNotificationActionHandler,
+  registerDeviceTokenHandler,
+  refreshDeviceTokenHandler,
+  unregisterDeviceTokenHandler,
+  listUserDevicesHandler,
+} from '../notification/notification.controller';
+import { AppType } from '@prisma/client';
 import path from 'path';
 
 const storage = multer.diskStorage({
@@ -51,6 +67,11 @@ const storage = multer.diskStorage({
 const upload = multer({ storage: storage });
 
 router.get('/dashboard', getDashboard);
+router.get('/advertisements', listAdvertisements);
+router.post('/advertisements', uploadAdMedia, createAdvertisement);
+router.put('/advertisements/:id', uploadAdMedia, updateAdvertisement);
+router.patch('/advertisements/:id/toggle', toggleAdvertisement);
+router.delete('/advertisements/:id', deleteAdvertisement);
 router.get('/profile', getProfile);
 router.put('/profile', updateProfile);
 router.patch('/profile', updateProfile);
@@ -88,8 +109,18 @@ router.delete('/groups/:id', deleteGroup);
 
 // Notifications
 router.get('/notifications', getNotifications);
+router.get('/notifications/history', getAdminNotificationHistory);
+router.post('/notifications/send', sendAdminNotification);
+router.post('/notifications/schedule', scheduleAdminNotification);
+router.get('/notifications/:id/status', getAdminNotificationStatus);
+router.post('/notifications/:id/action', executeNotificationActionHandler);
 router.patch('/notifications/:id/read', markNotificationRead);
+router.put('/notifications/:id/read', markNotificationRead);
 router.post('/notifications/mark-all-read', markAllNotificationsRead);
+router.post('/notifications/tokens', registerDeviceTokenHandler(AppType.ADMIN));
+router.put('/notifications/tokens', refreshDeviceTokenHandler(AppType.ADMIN));
+router.delete('/notifications/tokens', unregisterDeviceTokenHandler);
+router.get('/notifications/devices', listUserDevicesHandler(AppType.ADMIN));
 
 // Stations
 router.get('/stations', getStations);

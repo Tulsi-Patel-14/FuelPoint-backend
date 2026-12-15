@@ -12,11 +12,23 @@ import {
   getMonthlySummary,
   getYearlySummary,
   getTransactions,
-  getTransactionById
+  getTransactionById,
+  getNotifications,
+  markNotificationRead,
+  markAllNotificationsRead
 } from './customer_app.controller';
 import { authMiddleware } from '../../middlewares/auth.middleware';
 import { roleMiddleware } from '../../middlewares/role.middleware';
-import { Role } from '@prisma/client';
+import { Role, AppType } from '@prisma/client';
+import {
+  registerDeviceTokenHandler,
+  refreshDeviceTokenHandler,
+  unregisterDeviceTokenHandler,
+  listUserDevicesHandler,
+  executeNotificationActionHandler,
+} from '../notification/notification.controller';
+
+import { getActiveAdvertisements } from '../advertisement/advertisement.controller';
 
 const router = Router();
 
@@ -46,5 +58,18 @@ router.get('/transactions/yearly-summary', getYearlySummary);
 // 5. General Transactions
 router.get('/transactions', getTransactions); // e.g. ?filterType=ALL
 router.get('/transactions/:id', getTransactionById);
+
+// 7. Advertisements (bottom ticker)
+router.get('/advertisements', getActiveAdvertisements('CUSTOMER'));
+
+// 6. Notifications
+router.get('/notifications', getNotifications);
+router.patch('/notifications/:id/read', markNotificationRead);
+router.post('/notifications/:id/action', executeNotificationActionHandler);
+router.post('/notifications/mark-all-read', markAllNotificationsRead);
+router.post('/notifications/tokens', registerDeviceTokenHandler(AppType.CUSTOMER));
+router.put('/notifications/tokens', refreshDeviceTokenHandler(AppType.CUSTOMER));
+router.delete('/notifications/tokens', unregisterDeviceTokenHandler);
+router.get('/notifications/devices', listUserDevicesHandler(AppType.CUSTOMER));
 
 export default router;

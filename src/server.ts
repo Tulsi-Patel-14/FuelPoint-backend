@@ -2,6 +2,11 @@ import 'dotenv/config';
 import app from './app';
 import prisma from './utils/prisma';
 import { backfillCustomIds } from './utils/idGenerator';
+import { initFirebase } from './services/firebase.service';
+import {
+  startNotificationScheduler,
+  stopNotificationScheduler,
+} from './modules/notification/notification.scheduler';
 
 const PORT = process.env.PORT || 5000;
 
@@ -14,6 +19,8 @@ backfillCustomIds(prisma).then(() => {
 
 const server = app.listen(Number(PORT), '0.0.0.0', () => {
   console.log(`Server is running on port ${PORT} (all interfaces)`);
+  initFirebase();
+  startNotificationScheduler();
 });
 
 server.on('error', (error: NodeJS.ErrnoException) => {
@@ -23,6 +30,7 @@ server.on('error', (error: NodeJS.ErrnoException) => {
 
 // Graceful shutdown so tsx watch can restart without EADDRINUSE
 const shutdown = () => {
+  stopNotificationScheduler();
   server.close(() => {
     process.exit(0);
   });
