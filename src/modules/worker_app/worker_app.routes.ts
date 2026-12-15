@@ -14,6 +14,7 @@ import {
   getTransactionById,
   getCustomerDetails
 } from './worker_app.controller';
+import { getShifts } from '../admin/shift.controller';
 import { authMiddleware } from '../../middlewares/auth.middleware';
 import { roleMiddleware } from '../../middlewares/role.middleware';
 import { Role } from '@prisma/client';
@@ -65,7 +66,8 @@ router.get('/transactions/details/:id', getTransactionById);
 // 9. Unified Dashboard
 router.get('/transactions/dashboard', getDashboardData);
 
-// 10. Get Profile
+// 10. Get Profile & Shifts
 router.get('/profile', getWorkerProfile);
+router.get('/shifts', getShifts);
 
 export default router;
