@@ -281,19 +281,41 @@ enum AdAudience {
   ADMIN
 }
 
+enum AdDisplayFormat {
+  CIRCLE
+  SQUARE
+  RECTANGLE
+  FULL_PAGE
+  BOTTOM_LARGE_SQUARE
+}
+
+enum AdScheduleType {
+  ALWAYS
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
 model Advertisement {
-  id           String      @id @default(uuid())
-  title        String
-  description  String?
-  mediaType    AdMediaType @default(IMAGE)
-  mediaUrl     String?
-  audience     AdAudience  @default(ALL)
-  displayOrder Int         @default(0)
-  active       Boolean     @default(true)
-  startsAt     DateTime?
-  endsAt       DateTime?
-  createdAt    DateTime    @default(now())
-  updatedAt    DateTime    @updatedAt
+  id               String          @id @default(uuid())
+  title            String
+  description      String?
+  mediaType        AdMediaType     @default(IMAGE)
+  mediaUrl         String?
+  linkUrl          String?
+  audience         AdAudience      @default(ALL)
+  displayFormat    AdDisplayFormat @default(RECTANGLE)
+  scheduleType     AdScheduleType  @default(ALWAYS)
+  scheduleDays     Int[]           @default([])
+  maxViewsPerDay   Int?
+  maxViewsPerWeek  Int?
+  maxViewsPerMonth Int?
+  displayOrder     Int             @default(0)
+  active           Boolean         @default(true)
+  startsAt         DateTime?
+  endsAt           DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
 
   @@index([active, displayOrder])
 }

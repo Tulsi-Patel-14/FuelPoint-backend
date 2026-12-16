@@ -17,6 +17,8 @@ export type SupportedNotificationActionType =
   | 'VIEW_TRANSACTION'
   | 'VIEW_INVOICE'
   | 'VIEW_DETAILS'
+  | 'OPEN_LINK'
+  | 'ACKNOWLEDGE'
   | 'APPROVE_USER'
   | 'REJECT_USER';
 
@@ -30,6 +32,8 @@ export const SUPPORTED_ACTION_TYPES = new Set<SupportedNotificationActionType>([
   'VIEW_TRANSACTION',
   'VIEW_INVOICE',
   'VIEW_DETAILS',
+  'OPEN_LINK',
+  'ACKNOWLEDGE',
   'APPROVE_USER',
   'REJECT_USER',
 ]);
@@ -38,15 +42,17 @@ const DEFAULT_LABELS: Record<SupportedNotificationActionType, string> = {
   VIEW_TRANSACTION: 'View Transaction',
   VIEW_INVOICE: 'View Invoice',
   VIEW_DETAILS: 'View Details',
+  OPEN_LINK: 'Open Link',
+  ACKNOWLEDGE: 'Got It',
   APPROVE_USER: 'Approve',
   REJECT_USER: 'Reject',
 };
 
 const ROLE_ALLOWED_ACTIONS: Record<string, Set<SupportedNotificationActionType>> = {
-  [Role.CUSTOMER]: new Set(['VIEW_TRANSACTION', 'VIEW_INVOICE', 'VIEW_DETAILS']),
-  [Role.WORKER]: new Set(['VIEW_DETAILS']),
-  [Role.ADMIN]: new Set(['VIEW_DETAILS', 'APPROVE_USER', 'REJECT_USER']),
-  [Role.SUPER_ADMIN]: new Set(['VIEW_DETAILS', 'APPROVE_USER', 'REJECT_USER']),
+  [Role.CUSTOMER]: new Set(['VIEW_TRANSACTION', 'VIEW_INVOICE', 'VIEW_DETAILS', 'OPEN_LINK', 'ACKNOWLEDGE']),
+  [Role.WORKER]: new Set(['VIEW_DETAILS', 'OPEN_LINK', 'ACKNOWLEDGE']),
+  [Role.ADMIN]: new Set(['VIEW_DETAILS', 'OPEN_LINK', 'ACKNOWLEDGE', 'APPROVE_USER', 'REJECT_USER']),
+  [Role.SUPER_ADMIN]: new Set(['VIEW_DETAILS', 'OPEN_LINK', 'ACKNOWLEDGE', 'APPROVE_USER', 'REJECT_USER']),
 };
 
 /**
@@ -117,7 +123,6 @@ export const buildNotificationActions = (
 
 export const ADMIN_INBOX_WHERE: Prisma.NotificationWhereInput = {
   userId: null,
-  audience: NotificationAudience.ADMIN,
   campaignId: null,
 };
 
@@ -277,7 +282,7 @@ export const sendNotificationToUser = async (input: SendToUserInput) => {
     {
       title: input.title,
       body: input.message,
-      dataOnly: actions.length > 0,
+      dataOnly: false,
       data: {
         notificationId: notif.id,
         type: input.type,
@@ -517,7 +522,7 @@ export const dispatchNotificationCampaign = async (campaignId: string) => {
       {
         title: campaign.title,
         body: campaign.message,
-        dataOnly: hasActions,
+        dataOnly: false,
         data: {
           notificationId: campaign.id,
           type: campaign.type,
@@ -630,7 +635,13 @@ export const executeNotificationAction = async (params: {
 
   // Prevent duplicate action execution atomically
   const nextActionStatus =
-    action === 'APPROVE_USER' ? 'APPROVED' : action === 'REJECT_USER' ? 'REJECTED' : 'EXECUTED';
+    action === 'APPROVE_USER'
+      ? 'APPROVED'
+      : action === 'REJECT_USER'
+        ? 'REJECTED'
+        : action === 'ACKNOWLEDGE'
+          ? 'ACKNOWLEDGED'
+          : 'EXECUTED';
 
   const claimed = await prisma.notification.updateMany({
     where: { id: notif.id, actionStatus: null },

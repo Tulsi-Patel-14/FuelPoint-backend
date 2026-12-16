@@ -42,6 +42,7 @@ router.post('/auth/request-otp', requestOtp);
 
 // 2. Verify OTP & Get Token
 router.post('/auth/verify-otp', verifyOtpAndLogin);
+router.post('/auth/logout', (_req, res) => res.status(200).json({ success: true, message: 'Logged out successfully.' }));
 
 
 // ==========================================
