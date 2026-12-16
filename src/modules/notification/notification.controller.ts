@@ -277,6 +277,29 @@ const validateAdminNotificationPayload = (body: any, requireSchedule: boolean) =
   if (typeof body?.transactionId === 'string' && body.transactionId.trim()) {
     mergedData.transactionId = body.transactionId.trim();
   }
+  const hasOpenLinkAction =
+    builtActions.actionType === 'OPEN_LINK' ||
+    builtActions.actions.some((a) => a.actionType === 'OPEN_LINK');
+
+  const rawLinkUrl = typeof body?.linkUrl === 'string' ? body.linkUrl.trim() : '';
+  if (rawLinkUrl) {
+    if (rawLinkUrl.length > 500) {
+      errors.push('Link URL must be 500 characters or fewer.');
+    } else {
+      try {
+        const parsedUrl = new URL(rawLinkUrl);
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          errors.push('Link URL must start with http:// or https://.');
+        } else {
+          mergedData.linkUrl = rawLinkUrl;
+        }
+      } catch {
+        errors.push('Link URL must be a valid URL (e.g. https://example.com).');
+      }
+    }
+  } else if (hasOpenLinkAction) {
+    errors.push('Link URL is required when Open Link action is selected.');
+  }
 
   return {
     errors,

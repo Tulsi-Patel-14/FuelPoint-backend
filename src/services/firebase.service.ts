@@ -169,6 +169,8 @@ export const sendPushToTokens = async (
             android: {
               priority: 'high',
               notification: {
+                icon: 'ic_stat_fuel',
+                color: '#0B96CD',
                 sound: 'default',
               },
             },

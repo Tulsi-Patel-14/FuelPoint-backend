@@ -90,7 +90,10 @@ export const requestOtp = async (req: Request, res: Response, next: NextFunction
     });
 
     if (!user) {
-      return res.status(404).json({ success: false, message: 'Worker not found in database. Cannot login.' });
+      return res.status(404).json({
+        success: false,
+        message: 'Mobile number is not registered. Please contact your station admin.',
+      });
     }
 
     if (user.status !== 'ACTIVE') {

@@ -1,9 +1,17 @@
 import { Request, Response, NextFunction } from 'express';
-import { AdAudience, AdMediaType, Prisma } from '@prisma/client';
+import {
+  AdAudience,
+  AdDisplayFormat,
+  AdMediaType,
+  AdScheduleType,
+  NotificationAudience,
+  Prisma,
+} from '@prisma/client';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import prisma from '../../utils/prisma';
+import { createAdminNotificationCampaign } from '../notification/notification.service';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -16,6 +24,14 @@ const MAX_MEDIA_BYTES = 50 * 1024 * 1024; // 50 MB
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const VIDEO_TYPES = ['video/mp4', 'video/webm'];
 const AUDIENCES: AdAudience[] = ['ALL', 'CUSTOMER', 'WORKER', 'ADMIN'];
+const DISPLAY_FORMATS: AdDisplayFormat[] = [
+  'CIRCLE',
+  'SQUARE',
+  'RECTANGLE',
+  'FULL_PAGE',
+  'BOTTOM_LARGE_SQUARE',
+];
+const SCHEDULE_TYPES: AdScheduleType[] = ['ALWAYS', 'DAILY', 'WEEKLY', 'MONTHLY'];
 
 /** Turn the stored relative media path into an absolute URL the apps/web can load. */
 const withAbsoluteUrl = <T extends { mediaUrl: string | null }>(req: Request, ad: T): T => {
@@ -73,6 +89,20 @@ export const uploadAdMedia = (req: Request, res: Response, next: NextFunction) =
 // Public (per-audience) feed used by the bottom ticker
 // ---------------------------------------------------------------------------
 
+/** Check if an advertisement should be active on the current calendar day. */
+const matchesScheduleToday = (
+  ad: { scheduleType: AdScheduleType; scheduleDays: number[] },
+  now: Date,
+): boolean => {
+  if (ad.scheduleType === 'WEEKLY' && ad.scheduleDays.length > 0) {
+    return ad.scheduleDays.includes(now.getDay());
+  }
+  if (ad.scheduleType === 'MONTHLY' && ad.scheduleDays.length > 0) {
+    return ad.scheduleDays.includes(now.getDate());
+  }
+  return true;
+};
+
 export const getActiveAdvertisements =
   (audience: Exclude<AdAudience, 'ALL'>) =>
   async (req: Request, res: Response, next: NextFunction) => {
@@ -94,11 +124,19 @@ export const getActiveAdvertisements =
           description: true,
           mediaType: true,
           mediaUrl: true,
+          linkUrl: true,
+          displayFormat: true,
+          scheduleType: true,
+          scheduleDays: true,
+          maxViewsPerDay: true,
+          maxViewsPerWeek: true,
+          maxViewsPerMonth: true,
           displayOrder: true,
         },
       });
 
-      res.status(200).json({ success: true, data: ads.map((a) => withAbsoluteUrl(req, a)) });
+      const eligible = ads.filter((a) => matchesScheduleToday(a, now));
+      res.status(200).json({ success: true, data: eligible.map((a) => withAbsoluteUrl(req, a)) });
     } catch (error) {
       next(error);
     }
@@ -131,6 +169,43 @@ const parseDate = (v: unknown): Date | null | undefined => {
   return isNaN(d.getTime()) ? undefined : d;
 };
 
+const parseOptionalPositiveInt = (
+  v: unknown,
+  label: string,
+  errors: string[],
+): number | null | undefined => {
+  if (v === undefined) return undefined;
+  if (v === '' || v === null || v === 'null') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 10000) {
+    errors.push(`${label} must be a whole number between 1 and 10000.`);
+    return undefined;
+  }
+  return n;
+};
+
+const parseScheduleDays = (v: unknown): number[] | undefined => {
+  if (v === undefined) return undefined;
+  if (v === '' || v === null || v === 'null') return [];
+  let raw: unknown[] = [];
+  if (Array.isArray(v)) {
+    raw = v;
+  } else if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed = JSON.parse(trimmed);
+      raw = Array.isArray(parsed) ? parsed : [parsed];
+    } catch {
+      raw = trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+  } else {
+    raw = [v];
+  }
+  const nums = raw.map((x) => Number(x)).filter((n) => Number.isInteger(n));
+  return Array.from(new Set(nums)).sort((a, b) => a - b);
+};
+
 /** Validate + normalise the body shared by create and update. */
 const readBody = (body: any, partial: boolean) => {
   const errors: string[] = [];
@@ -147,10 +222,92 @@ const readBody = (body: any, partial: boolean) => {
     if (description.length > 300) errors.push('Description must be 300 characters or fewer.');
     data.description = description || null;
   }
-  if (body.audience !== undefined) {
-    if (!AUDIENCES.includes(body.audience)) errors.push('Invalid audience.');
+  if (body.linkUrl !== undefined) {
+    const rawLink = String(body.linkUrl ?? '').trim();
+    if (!rawLink) {
+      data.linkUrl = null;
+    } else if (rawLink.length > 500) {
+      errors.push('Link URL must be 500 characters or fewer.');
+    } else {
+      try {
+        const parsed = new URL(rawLink);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          errors.push('Link URL must start with http:// or https://.');
+        } else {
+          data.linkUrl = rawLink;
+        }
+      } catch {
+        errors.push('Link URL must be a valid URL (e.g. https://example.com).');
+      }
+    }
+  }
+  if (body.audience !== undefined || !partial) {
+    if (!body.audience || !AUDIENCES.includes(body.audience)) errors.push('Audience is required.');
     else data.audience = body.audience;
   }
+  if (body.displayFormat !== undefined || !partial) {
+    if (!body.displayFormat || !DISPLAY_FORMATS.includes(body.displayFormat)) {
+      errors.push('Display shape & placement is required.');
+    } else {
+      data.displayFormat = body.displayFormat;
+    }
+  }
+  if (body.scheduleType !== undefined || !partial) {
+    if (!body.scheduleType || !SCHEDULE_TYPES.includes(body.scheduleType)) {
+      errors.push('Frequency is required.');
+    } else {
+      data.scheduleType = body.scheduleType;
+    }
+  }
+  const parsedDays = parseScheduleDays(body.scheduleDays);
+  if (parsedDays !== undefined) {
+    const effectiveType = (data.scheduleType ?? body.scheduleType ?? 'ALWAYS') as AdScheduleType;
+    if (effectiveType === 'WEEKLY') {
+      if (parsedDays.some((d) => d < 0 || d > 6)) {
+        errors.push('Weekly schedule days must be between 0 (Sun) and 6 (Sat).');
+      } else {
+        data.scheduleDays = parsedDays;
+      }
+    } else if (effectiveType === 'MONTHLY') {
+      if (parsedDays.some((d) => d < 1 || d > 31)) {
+        errors.push('Monthly schedule days must be between 1 and 31.');
+      } else {
+        data.scheduleDays = parsedDays;
+      }
+    } else {
+      data.scheduleDays = [];
+    }
+  } else if (data.scheduleType === 'ALWAYS' || data.scheduleType === 'DAILY') {
+    data.scheduleDays = [];
+  }
+
+  const maxDay = parseOptionalPositiveInt(body.maxViewsPerDay, 'Max views per day', errors);
+  const maxWeek = parseOptionalPositiveInt(body.maxViewsPerWeek, 'Max views per week', errors);
+  const maxMonth = parseOptionalPositiveInt(body.maxViewsPerMonth, 'Max views per month', errors);
+
+  const effectiveSchedule = data.scheduleType ?? (partial ? undefined : 'ALWAYS');
+  if (effectiveSchedule === 'ALWAYS') {
+    data.maxViewsPerDay = null;
+    data.maxViewsPerWeek = null;
+    data.maxViewsPerMonth = null;
+  } else if (effectiveSchedule === 'DAILY') {
+    if (maxDay !== undefined) data.maxViewsPerDay = maxDay;
+    data.maxViewsPerWeek = null;
+    data.maxViewsPerMonth = null;
+  } else if (effectiveSchedule === 'WEEKLY') {
+    data.maxViewsPerDay = null;
+    if (maxWeek !== undefined) data.maxViewsPerWeek = maxWeek;
+    data.maxViewsPerMonth = null;
+  } else if (effectiveSchedule === 'MONTHLY') {
+    data.maxViewsPerDay = null;
+    data.maxViewsPerWeek = null;
+    if (maxMonth !== undefined) data.maxViewsPerMonth = maxMonth;
+  } else {
+    if (maxDay !== undefined) data.maxViewsPerDay = maxDay;
+    if (maxWeek !== undefined) data.maxViewsPerWeek = maxWeek;
+    if (maxMonth !== undefined) data.maxViewsPerMonth = maxMonth;
+  }
+
   if (body.displayOrder !== undefined && body.displayOrder !== '') {
     const n = Number(body.displayOrder);
     if (!Number.isInteger(n) || n < 0 || n > 100000) errors.push('Display order must be a whole number.');
@@ -186,7 +343,42 @@ export const createAdvertisement = async (req: Request, res: Response, next: Nex
       data.mediaType = mediaTypeFor(file.mimetype);
     }
     const ad = await prisma.advertisement.create({ data });
-    res.status(201).json({ success: true, data: withAbsoluteUrl(req, ad) });
+    const adWithUrl = withAbsoluteUrl(req, ad);
+
+    // Send an actionable notification the 1st time an active advertisement is created
+    if (ad.active && ad.audience !== 'ADMIN') {
+      const targetAudience =
+        ad.audience === 'CUSTOMER'
+          ? NotificationAudience.CUSTOMER
+          : ad.audience === 'WORKER'
+            ? NotificationAudience.WORKER
+            : NotificationAudience.ALL;
+
+      createAdminNotificationCampaign({
+        title: ad.title,
+        message: ad.description?.trim() || 'New offer available now! Tap to view.',
+        type: 'advertisement',
+        audience: targetAudience,
+        actionType: 'VIEW_DETAILS',
+        actions: [
+          {
+            id: 'VIEW_DETAILS',
+            label: ad.linkUrl ? 'Open Offer' : 'View Offer',
+            actionType: 'VIEW_DETAILS',
+          },
+        ],
+        data: {
+          advertisementId: ad.id,
+          displayFormat: ad.displayFormat,
+          ...(ad.linkUrl ? { linkUrl: ad.linkUrl } : {}),
+          ...(adWithUrl.mediaUrl ? { mediaUrl: adWithUrl.mediaUrl } : {}),
+        },
+      }).catch((err) => {
+        console.warn('Failed to dispatch advertisement creation notification:', err);
+      });
+    }
+
+    res.status(201).json({ success: true, data: adWithUrl });
   } catch (error) {
     if (file) removeStoredFile(`${ADS_URL_PREFIX}${file.filename}`);
     next(error);
