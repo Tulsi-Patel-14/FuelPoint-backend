@@ -169,7 +169,7 @@ export const sendPushToTokens = async (
             android: {
               priority: 'high',
               notification: {
-                icon: 'ic_stat_fuel',
+                // Omit `icon` so Android FCM uses each app's own default_notification_icon from AndroidManifest.xml
                 color: '#0B96CD',
                 sound: 'default',
               },
